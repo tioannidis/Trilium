@@ -504,6 +504,21 @@ describe("Branches API (core)", () => {
             expect(res.status).toBe(404);
         });
 
+        it("refuses to delete the branch of a protected note while the protected session is locked", async () => {
+            const { noteId, branchId } = await createTextNote(api, { title: "Protected branch" });
+            becca.getNoteOrThrow(noteId).isProtected = true;
+            try {
+                const res = await api.delete(`/api/branches/${branchId}`, {
+                    query: { taskId: "test-protected-branch-delete", last: "true" }
+                });
+                expect(res.status).toBe(400);
+                expect(getBranchRow(branchId)?.isDeleted).toBe(0);
+                expect(getSql().getValue<number>("SELECT isDeleted FROM notes WHERE noteId = ?", [ noteId ])).toBe(0);
+            } finally {
+                becca.getNoteOrThrow(noteId).isProtected = false;
+            }
+        });
+
         it("erases the note immediately when eraseNotes is set", async () => {
             const { noteId, branchId } = await createTextNote(api, { title: "To erase" });
 

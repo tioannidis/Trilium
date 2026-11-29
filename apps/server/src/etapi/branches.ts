@@ -70,6 +70,11 @@ function register(router: Router) {
             return res.sendStatus(204);
         }
 
+        const note = becca.getNote(branch.noteId);
+        if (note?.isProtected) {
+            throw new eu.EtapiError(400, "NOTE_IS_PROTECTED", `Note '${branch.noteId}' is protected and its branches cannot be deleted through ETAPI.`);
+        }
+
         branch.deleteBranch();
 
         res.sendStatus(204);

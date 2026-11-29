@@ -104,6 +104,10 @@ function register(router: Router) {
             return res.sendStatus(204);
         }
 
+        if (attachment.isProtected) {
+            throw new eu.EtapiError(400, "ATTACHMENT_IS_PROTECTED", `Attachment '${req.params.attachmentId}' is protected and cannot be deleted through ETAPI.`);
+        }
+
         attachment.markAsDeleted();
 
         res.sendStatus(204);

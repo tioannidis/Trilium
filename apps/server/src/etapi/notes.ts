@@ -128,6 +128,10 @@ function register(router: Router) {
             return res.sendStatus(204);
         }
 
+        if (note.isProtected) {
+            throw new eu.EtapiError(400, "NOTE_IS_PROTECTED", `Note '${noteId}' is protected and cannot be deleted through ETAPI.`);
+        }
+
         note.deleteNote(null, new TaskContext("no-progress-reporting", "deleteNotes", null));
 
         res.sendStatus(204);

@@ -16,7 +16,7 @@ import {
 } from "../../services/block_ranges";
 import eraseService from "../../services/erase.js";
 import { DetailedConflictError, NotFoundError, ValidationError } from "../../errors.js";
-import { answerConflict } from "../helpers.js";
+import { answerConflict, assertDeletable } from "../helpers.js";
 import becca from "../../becca/becca.js";
 import type BBranch from "../../becca/entities/bbranch.js";
 import type BNote from "../../becca/entities/bnote.js";
@@ -335,6 +335,7 @@ function deleteNote(req: Request<{ noteId: string }>) {
     const deleteId = randomString(10);
 
     const note = becca.getNoteOrThrow(noteId);
+    assertDeletable(note);
 
     if (typeof taskId !== "string") {
         throw new ValidationError("Missing or incorrect type for task ID.");
@@ -555,6 +556,9 @@ function deleteNotes(req: Request) {
                 getLog().info(`Branch '${branchId}' was not found, skipping its deletion.`);
                 continue;
             }
+
+            // Checked before anything is deleted, so the throw rolls the whole selection back.
+            assertDeletable(branch.getNote());
 
             const deleteId = randomString(10);
 

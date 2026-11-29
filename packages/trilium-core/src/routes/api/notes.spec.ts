@@ -13,7 +13,9 @@ import noteService from "../../services/notes";
 import {
     readContent, type ReferenceProvider, registerReferenceProvider, unregisterReferenceProvider
 } from "../../services/references/index";
+import protectedSessionService from "../../services/protected_session.js";
 import { getSql } from "../../services/sql/index";
+import { encodeUtf8 } from "../../services/utils/binary.js";
 import { registerVirtualNoteProvider, unregisterVirtualNoteProvider } from "../../services/virtual_notes";
 import ws from "../../services/ws";
 import { createTextNote } from "../../test/api_fixtures";
@@ -36,6 +38,8 @@ function noteIsDeleted(noteId: string): number | null {
     );
     return row ? row.isDeleted : null;
 }
+
+const PROTECTED_KEY = encodeUtf8("0123456789abcdef"); // exactly 16 bytes
 
 describe("Notes API (core)", () => {
     beforeAll(() => {
@@ -1111,6 +1115,39 @@ describe("Notes API (core)", () => {
             expect(res.status).toBe(400);
         });
 
+        it("refuses to delete a protected note while the protected session is locked", async () => {
+            const { noteId } = await createTextNote(api, { title: "Protected to delete" });
+            becca.getNoteOrThrow(noteId).isProtected = true;
+            try {
+                const del = await api.delete(`/api/notes/${noteId}`, {
+                    query: { taskId: "test-protected-delete", last: "true" }
+                });
+                expect(del.status).toBe(400);
+                expect(noteIsDeleted(noteId)).toBe(0);
+            } finally {
+                becca.getNoteOrThrow(noteId).isProtected = false;
+            }
+        });
+
+        it("allows deleting a protected note while the protected session is open", async () => {
+            const { noteId } = await createTextNote(api, { title: "Protected, unlocked" });
+            becca.getNoteOrThrow(noteId).isProtected = true;
+            protectedSessionService.setDataKey(PROTECTED_KEY);
+            try {
+                const del = await api.delete(`/api/notes/${noteId}`, {
+                    query: { taskId: "test-protected-delete-open", last: "true" }
+                });
+                expect(del.status).toBe(204);
+                expect(noteIsDeleted(noteId)).toBe(1);
+            } finally {
+                protectedSessionService.resetDataKey();
+                const note = becca.getNote(noteId);
+                if (note) {
+                    note.isProtected = false;
+                }
+            }
+        });
+
         it("erases a note immediately when eraseNotes is set", async () => {
             const { noteId } = await createTextNote(api, { title: "Erase now" });
 
@@ -1179,6 +1216,26 @@ describe("Notes API (core)", () => {
             expect(eraseRes.status).toBe(204);
             // One request covers the whole selection, so nothing holds the erase back.
             expect(noteIsDeleted(toErase.noteId)).toBeNull();
+        });
+
+        it("refuses a selection that contains a protected note, and deletes nothing", async () => {
+            const open = await createTextNote(api, { title: "Open in selection" });
+            const prot = await createTextNote(api, { title: "Protected in selection" });
+            becca.getNoteOrThrow(prot.noteId).isProtected = true;
+            try {
+                const res = await api.post("/api/delete-notes", {
+                    body: {
+                        branchIdsToDelete: [ open.branchId, prot.branchId ],
+                        taskId: "test-batch-protected-delete"
+                    }
+                });
+                expect(res.status).toBe(400);
+                // The throw rolls the whole batch back, the open note included.
+                expect(noteIsDeleted(open.noteId)).toBe(0);
+                expect(noteIsDeleted(prot.noteId)).toBe(0);
+            } finally {
+                becca.getNoteOrThrow(prot.noteId).isProtected = false;
+            }
         });
 
         it("removes only the selected branch of a clone, unless all clones are asked", async () => {

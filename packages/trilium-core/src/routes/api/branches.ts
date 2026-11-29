@@ -1,3 +1,4 @@
+import { assertDeletable } from "../helpers.js";
 import branchService from "../../services/branches.js";
 import eraseService from "../../services/erase.js";
 import eventService from "../../services/events.js";
@@ -219,6 +220,7 @@ function deleteBranch(req: Request<{ branchId: string }>) {
     const last = req.query.last === "true";
     const eraseNotes = req.query.eraseNotes === "true";
     const branch = becca.getBranchOrThrow(req.params.branchId);
+    assertDeletable(branch.getNote());
 
     const taskContext = TaskContext.getInstance(req.query.taskId as string, "deleteNotes", null);
 

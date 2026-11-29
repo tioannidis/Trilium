@@ -1,5 +1,5 @@
 import { isSvgMime } from "@triliumnext/commons";
-import { ContentNotAvailableError, DetailedConflictError, NotFoundError } from "../errors";
+import { ContentNotAvailableError, DetailedConflictError, NotFoundError, ValidationError } from "../errors";
 import { Response } from "../http_interface";
 import becca from "../becca/becca";
 import BNote from "../becca/entities/bnote";
@@ -58,6 +58,18 @@ export function downloadNoteInt(
     }
 
     return downloadData(note, res, contentDisposition, expectedBlobId);
+}
+
+/**
+ * Deletion destroys the entity for good, so a protected one may only go while the protected session
+ * is open — the same gate the content routes apply in `downloadData`, so an API caller cannot take
+ * protected notes down without the password.
+ */
+export function assertDeletable(noteOrAttachment: BNote | BAttachment) {
+    if (noteOrAttachment.isProtected && !protected_session.isProtectedSessionAvailable()) {
+        const kind = noteOrAttachment instanceof BAttachment ? "Attachment" : "Note";
+        throw new ValidationError(`${kind} is protected and cannot be deleted while the protected session is locked.`);
+    }
 }
 
 /**

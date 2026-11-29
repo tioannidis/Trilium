@@ -1,3 +1,4 @@
+import { becca, getSql } from "@triliumnext/core";
 import { Application } from "express";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import supertest from "supertest";
@@ -66,6 +67,52 @@ describe("etapi/delete-entities", () => {
         await expectNotFound("branches", clonedBranchId);
         await expectNotFound("notes", createdNoteId);
         await expectNotFound("attributes", attributeId);
+    });
+
+    it("refuses to delete a protected note", async () => {
+        becca.getNoteOrThrow(createdNoteId).isProtected = true;
+        try {
+            const response = await supertest(app)
+                .delete(`/etapi/notes/${createdNoteId}`)
+                .auth(USER, token, { "type": "basic" })
+                .expect(400);
+            expect(response.body.code).toStrictEqual("NOTE_IS_PROTECTED");
+            await expectFound("notes", createdNoteId);
+            await expectFound("branches", createdBranchId);
+        } finally {
+            becca.getNoteOrThrow(createdNoteId).isProtected = false;
+        }
+    });
+
+    it("refuses to delete a branch of a protected note", async () => {
+        becca.getNoteOrThrow(createdNoteId).isProtected = true;
+        try {
+            const response = await supertest(app)
+                .delete(`/etapi/branches/${createdBranchId}`)
+                .auth(USER, token, { "type": "basic" })
+                .expect(400);
+            expect(response.body.code).toStrictEqual("NOTE_IS_PROTECTED");
+            await expectFound("branches", createdBranchId);
+            await expectFound("notes", createdNoteId);
+        } finally {
+            becca.getNoteOrThrow(createdNoteId).isProtected = false;
+        }
+    });
+
+    it("refuses to delete a protected attachment", async () => {
+        const attachmentId = await createAttachment();
+        // becca.getAttachment() re-reads the row from the DB, so flip the flag there.
+        getSql().execute("UPDATE attachments SET isProtected = 1 WHERE attachmentId = ?", [ attachmentId ]);
+        try {
+            const response = await supertest(app)
+                .delete(`/etapi/attachments/${attachmentId}`)
+                .auth(USER, token, { "type": "basic" })
+                .expect(400);
+            expect(response.body.code).toStrictEqual("ATTACHMENT_IS_PROTECTED");
+            await expectFound("attachments", attachmentId);
+        } finally {
+            getSql().execute("UPDATE attachments SET isProtected = 0 WHERE attachmentId = ?", [ attachmentId ]);
+        }
     });
 });
 

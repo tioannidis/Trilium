@@ -519,5 +519,19 @@ describe("Attachments API (core)", () => {
             const res = await api.delete("/api/attachments/missingAttachment123");
             expect(res.status).toBe(204);
         });
+
+        it("refuses to delete a protected attachment while the protected session is locked", async () => {
+            const { noteId } = await createTextNote(api, { title: "Protected attachment owner" });
+            const saved = await saveAttachment(noteId, { title: "Protected att" });
+            // becca.getAttachment() re-reads the row from the DB, so flip the flag there.
+            getSql().execute("UPDATE attachments SET isProtected = 1 WHERE attachmentId = ?", [ saved.attachmentId ]);
+            try {
+                const del = await api.delete(`/api/attachments/${saved.attachmentId}`);
+                expect(del.status).toBe(400);
+                expect(attachmentIsDeleted(saved.attachmentId)).toBe(0);
+            } finally {
+                getSql().execute("UPDATE attachments SET isProtected = 0 WHERE attachmentId = ?", [ saved.attachmentId ]);
+            }
+        });
     });
 });

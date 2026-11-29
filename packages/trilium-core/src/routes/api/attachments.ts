@@ -8,7 +8,7 @@ import type { Request } from "../../http_interface";
 import becca from "../../becca/becca.js";
 import type BAttachment from "../../becca/entities/battachment.js";
 import type BNote from "../../becca/entities/bnote.js";
-import { answerConflict } from "../helpers.js";
+import { answerConflict, assertDeletable } from "../helpers.js";
 import blobService from "../../services/blob.js";
 import { annotatePdf } from "../../services/handwriting_annotation.js";
 import imageService from "../../services/image.js";
@@ -182,6 +182,7 @@ function deleteAttachment(req: Request<{ attachmentId: string }>) {
     const attachment = becca.getAttachment(attachmentId);
 
     if (attachment) {
+        assertDeletable(attachment);
         attachment.markAsDeleted();
     }
 }
