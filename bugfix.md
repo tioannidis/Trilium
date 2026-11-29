@@ -75,3 +75,79 @@ Hinweis zu Lint: `eslint -c eslint.format.config.mjs` auf den betroffenen Dateie
 | `DEL /api/attachments/:attachmentId` | 400, solange Protected-Session geschlossen |
 
 Mit entsperrter Protected-Session bleiben die internen Routen für das UI unverändert nutzbar.
+
+## Nachtrag: Unabhängige Verifikation (Review)
+
+Geprüft auf `vibe/fix-protected-note-deletion-f03bed` gegen `main` (`66abb2a115`), Node 24.22.3/pnpm 12.22.0, frische Installation.
+
+### Reproduktion auf `main`
+
+Die neuen Specs des Branches wurden in einem temporären Worktree gegen `main` ausgeführt. Von den **8 neu hinzugefügten Tests** (7 Guard-Fälle + der Positivfall „offene Session“) sind **7 rot, 1 grün**:
+
+| Neuer Test | Ergebnis auf `main` |
+|---|---|
+| `DELETE /etapi/notes/:noteId` (geschützt) | **204 statt 400** |
+| `DELETE /etapi/branches/:branchId` (Notiz geschützt) | **204 statt 400** |
+| `DELETE /etapi/attachments/:attachmentId` (geschützt) | **204 statt 400** |
+| `DELETE /api/notes/:noteId` (Session zu) | **204 statt 400**, `isDeleted = 1` |
+| `POST /api/delete-notes` mit geschützter Notiz | **204 statt 400**, beide Notizen gelöscht |
+| `DELETE /api/branches/:branchId` (Notiz geschützt) | **204 statt 400** |
+| `DELETE /api/attachments/:attachmentId` (geschützt) | **204 statt 400** |
+| „erlaubt Löschen bei offener Session“ | grün (erwartungsgemäß, prüft den Guard nicht) |
+
+### Verifikation auf dem Branch
+
+| Lauf | Ergebnis |
+|---|---|
+| 4 geänderte Spec-Dateien (Server-Runner) | 4 Dateien, **142 Tests grün** |
+| `spec/etapi` komplett | 35 Dateien, **184 Tests grün** |
+| Dieselben 3 Core-Specs im Standalone-Runner | 3 Dateien, **135 Tests grün** |
+| `pnpm typecheck` | **No errors found** |
+
+Die direkt adressierten Endpunkte verhalten sich wie behauptet, inklusive Batch-Rollback auf SQL-Ebene. Der Fix ist dennoch **nicht vollständig**:
+
+### Befund 1 – Umgehung über einen Vorfahren (kritisch)
+
+Der Guard prüft nur die Notiz des jeweiligen Branches (`notes.ts:561`, `branches.ts:223`), nicht den Teilbaum; `BBranch.deleteBranch()` löscht Kinder rekursiv (`bbranch.ts:141-205`). Mit geschlossener Session verifiziert:
+
+```
+DELETE /api/notes/<ungeschützter Parent>     → 204, geschütztes Kind: isDeleted = 1
+  ...?eraseNotes=true&last=true              → 204, geschütztes Kind endgültig gelöscht
+DELETE /etapi/notes/<ungeschützter Parent>   → 204, geschütztes Kind: isDeleted = 1
+POST /api/delete-notes (Parent-Branch)       → dito
+POST /api/notes/erase-deleted-notes-now      → löscht das soft-gelöschte geschützte Kind endgültig
+```
+
+Damit ist die vom Issue geforderte Eigenschaft („cannot be bypassed“) nicht erfüllt. Der Guard muss den **gesamten zu löschenden Teilbaum** prüfen; `erase-deleted-notes-now`/`erase-unused-attachments-now` sind zusätzlich ungeprüft. Das LLM/MCP-Tool `delete_note` verweigert geschützte Notizen direkt, hat aber über `getSubtree()` dieselbe Lücke.
+
+### Befund 2 – Batch-Route hinterlässt inkonsistenten Becca-Cache (hoch)
+
+Der Guard sitzt **innerhalb** der Schleife (`notes.ts:561`). Enthält die Auswahl zuerst eine ungeschützte, dann eine geschützte Notiz, ist die erste bereits gelöscht; der Throw rollt nur SQL zurück. `markAsDeleted()` feuert `ENTITY_DELETED`, worauf der Becca-Loader Notiz und Branch sofort aus dem Cache entfernt (`becca_loader.ts:322-338`) – ohne Rollback. Verifiziert:
+
+```
+POST /api/delete-notes [open, protected] → 400
+  DB:                  open.isDeleted = 0, protected.isDeleted = 0
+  becca:               open fehlt, Branch fehlt
+  GET /api/notes/open  → 404
+```
+
+Die Notiz ist bis zum Serverneustart aus Serversicht verschwunden, obwohl sie in der DB liegt. Der Kommentar „Checked before anything is deleted …“ (`notes.ts:560`) ist falsch; der Test (`notes.spec.ts:1221-1239`) prüft nur SQL und deckt das nicht auf. Der Check muss als **Vorab-Prüfung über die gesamte Auswahl** laufen, bevor der erste Branch gelöscht wird, und der Test anschließend `GET /api/notes/<open>` bzw. `becca.getNote()` prüfen.
+
+### Befund 3 – Über-Restriktion bei Klon-/Weak-Branches (mittel)
+
+`assertDeletable` verweigert jeden Branch einer geschützten Notiz, auch wenn die Notiz gar nicht gelöscht würde: eine geschützte Notiz mit zwei Parents kann bei geschlossener Session nicht entklont werden (`DELETE /api/branches/:id`, `POST /api/delete-notes` ohne `deleteAllClones`, ETAPI-Branch-Delete) – obwohl nur der Branch verschwindet. Der Guard sollte prüfen, ob die Notiz tatsächlich gelöscht wird (`eraseNotes || deleteAllClones || keine andere starke Parent-Branch`).
+
+### Befund 4 – Dokumentation und Produktentscheidung (mittel)
+
+Die User Guide sagt aktuell das Gegenteil: „… they can still **delete** or move them outside of the protected session“ (`docs/User Guide/User Guide/Basic Concepts and Features/Notes/Protected Notes.md:7`). Ein Maintainer hat dieses Verhalten 2025 als „by design“ bezeichnet (Issue #6177); #12771 ist offen und ohne Maintainer-Antwort. Der Fix kehrt eine dokumentierte Design-Entscheidung um und braucht daher eine Maintainer-Freigabe sowie im selben Commit: Anpassung von `Protected Notes.md` + `pnpm edit-docs:sync-docs` und einen `.changelog`-Eintrag (derzeit nur README vorhanden).
+
+### Befund 5 – Prozess/Hygiene (gering)
+
+- Commit-Subject nutzt `(upstream #12771)` statt `(closes #12771)`; das Issue wird damit nicht geschlossen und die Changelog-Ausnahme greift nicht.
+- `bugfix.md` liegt mit im Commit am Repo-Root; das Arbeitsdokument gehört in die PR-Beschreibung.
+- Einige neue Zeilen überschreiten die 100-Zeichen-Grenze (u. a. `helpers.ts:2`, `:71`, ETAPI-Meldungen). CI lintet nicht, aber es widerspricht der Hausordnung.
+- Sync-Pfad bleibt bewusst ungeprüft (Restrisiko für Sync-Zugang); das sollte im PR explizit benannt werden.
+
+### Fazit
+
+Der Fix löst die **direkt genannten** Endpunkte korrekt (Red→Green belegt, inkl. Standalone und Typecheck), ist aber **so nicht mergebar**: geschützte Notizen lassen sich weiterhin über einen Vorfahren – sogar endgültig – löschen, und die Batch-Route kann bei gemischter Auswahl den Becca-Cache inkonsistent zurücklassen. Dazu kommen die Über-Restriktion bei Klon-Branches sowie fehlende Doku-/Changelog-Anpassung und die offene Produktentscheidung.
