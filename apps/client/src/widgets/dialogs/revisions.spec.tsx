@@ -10,6 +10,7 @@ import { act } from "preact/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import Component from "../../components/component";
+import dialog from "../../services/dialog";
 import { diffHtml } from "../../services/html_diff";
 import server from "../../services/server";
 import utils from "../../services/utils";
@@ -21,15 +22,17 @@ import RevisionsDialog, {
 } from "./revisions";
 
 vi.mock("../../services/i18n", () => ({ t: (key: string) => key }));
+vi.mock("../../services/toast", () => ({ default: { showMessage: vi.fn() } }));
 const copyHtmlWithToast = vi.hoisted(() => vi.fn());
 vi.mock("../../services/clipboard_ext", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../../services/clipboard_ext")>()),
     copyHtmlWithToast
 }));
-// The dialog's content, without Bootstrap's modal around it.
+// The dialog's content, without Bootstrap's modal around it. The sidebar (the revision list)
+// is rendered too, since the multi-select tests act on it.
 vi.mock("../react/Modal", () => ({
-    default: ({ children, show }: { children: ComponentChildren; show: boolean }) =>
-        (show ? <div className="modal-stub">{children}</div> : null)
+    default: ({ children, sidebar, show }: { children: ComponentChildren; sidebar?: ComponentChildren; show: boolean }) =>
+        (show ? <div className="modal-stub">{sidebar}{children}</div> : null)
 }));
 
 /**
@@ -259,5 +262,108 @@ describe("seedLinkPreviewTitles", () => {
         // Unseeded, `diffHtml()` emits these two byte-identical: the empty element carries no word
         // for it to compare, so neither direction produces a marker at all.
         expect(added).not.toBe(removed);
+    });
+});
+
+describe("RevisionsDialog multi-select", () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    const REVISION_IDS = [ "rev1", "rev2", "rev3" ];
+
+    /** Opens the revisions dialog of a text note with three revisions, once it is shown. */
+    async function openDialogWithRevisions() {
+        const note = buildNote({ title: "Revised note", content: "<p>now</p>" });
+        const revisions: RevisionItem[] = REVISION_IDS.map((revisionId, i) => ({
+            noteId: note.noteId, revisionId, type: "text", mime: "text/html",
+            title: "Revised note", source: "manual",
+            dateCreated: `2026-01-0${i + 1} 10:00:00.000+0100`
+        }));
+        vi.spyOn(server, "get").mockImplementation(async (url: string) =>
+            (url === `notes/${note.noteId}/revisions`
+                ? revisions
+                : { ...revisions.find((r) => url === `revisions/${r.revisionId}`)!, content: "<p>kept</p>" }));
+        vi.spyOn(server, "remove").mockResolvedValue(undefined as never);
+        const component = new Component();
+        const container = renderInto(
+            <ParentComponent.Provider value={component}>
+                <RevisionsDialog />
+            </ParentComponent.Provider>
+        );
+        await act(async () => {
+            await component.handleEvent("showRevisions", { noteId: note.noteId });
+        });
+        await vi.waitFor(() => {
+            expect(container.querySelectorAll(".revision-list .dropdown-item")).toHaveLength(3);
+        });
+        return { container, component };
+    }
+
+    function rowCheckboxes(container: HTMLElement) {
+        return [ ...container.querySelectorAll<HTMLInputElement>(".revision-item-checkbox") ];
+    }
+
+    function selectAllCheckbox(container: HTMLElement) {
+        return container.querySelector<HTMLInputElement>(".revision-list-header input[type=checkbox]")!;
+    }
+
+    it("selects and clears all revisions from the header checkbox", async () => {
+        const { container } = await openDialogWithRevisions();
+        expect(rowCheckboxes(container).some((box) => box.checked)).toBe(false);
+
+        await act(async () => selectAllCheckbox(container).click());
+        expect(rowCheckboxes(container).every((box) => box.checked)).toBe(true);
+        expect(container.querySelector(".revision-selected-count")?.textContent)
+            .toContain("revisions.selected_count");
+
+        await act(async () => selectAllCheckbox(container).click());
+        expect(rowCheckboxes(container).some((box) => box.checked)).toBe(false);
+    });
+
+    it("toggles one revision from its checkbox without opening it", async () => {
+        const { container } = await openDialogWithRevisions();
+        // The first revision is shown on open.
+        expect(container.querySelector(".dropdown-item.active")?.getAttribute("data-value"))
+            .toBe("rev1");
+
+        await act(async () => rowCheckboxes(container)[1].click());
+        expect(rowCheckboxes(container)[1].checked).toBe(true);
+        expect(rowCheckboxes(container)[0].checked).toBe(false);
+        // The checkbox did not select the row: the first revision is still the one shown.
+        expect(container.querySelector(".dropdown-item.active")?.getAttribute("data-value"))
+            .toBe("rev1");
+    });
+
+    it("deletes the selected revisions after a confirmation", async () => {
+        const { container } = await openDialogWithRevisions();
+        const confirmSpy = vi.spyOn(dialog, "confirm").mockResolvedValue(true);
+
+        await act(async () => rowCheckboxes(container)[0].click());
+        await act(async () => rowCheckboxes(container)[2].click());
+
+        const deleteButton = container.querySelector<HTMLButtonElement>(".revision-list-header button")!;
+        expect(deleteButton.disabled).toBe(false);
+        await act(async () => deleteButton.click());
+
+        expect(confirmSpy).toHaveBeenCalledOnce();
+        expect(vi.mocked(server.remove).mock.calls.map(([ url ]) => url))
+            .toEqual([ "revisions/rev1", "revisions/rev3" ]);
+        // The selection is cleared once the revisions are gone.
+        await vi.waitFor(() => {
+            expect(rowCheckboxes(container).some((box) => box.checked)).toBe(false);
+        });
+    });
+
+    it("keeps the selection when the confirmation is declined", async () => {
+        const { container } = await openDialogWithRevisions();
+        vi.spyOn(dialog, "confirm").mockResolvedValue(false);
+
+        await act(async () => selectAllCheckbox(container).click());
+        await act(async () =>
+            container.querySelector<HTMLButtonElement>(".revision-list-header button")!.click());
+
+        expect(server.remove).not.toHaveBeenCalled();
+        expect(rowCheckboxes(container).every((box) => box.checked)).toBe(true);
     });
 });
