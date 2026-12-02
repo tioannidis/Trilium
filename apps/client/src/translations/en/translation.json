@@ -587,7 +587,14 @@
     "source_description_draft": "Unsaved changes, kept after the note changed elsewhere",
     "source_description_fragment": "Unsaved changes to an excerpt whose blocks are gone",
     "fragment_not_restorable": "This revision holds only some blocks of the note, which are no longer in it. It cannot be restored, but it can be copied.",
-    "copy_button": "Copy"
+    "copy_button": "Copy",
+    "select_all": "Select all",
+    "select_revision": "Select revision",
+    "selected_count_one": "{{count}} selected",
+    "selected_count_other": "{{count}} selected",
+    "delete_selected": "Delete selected",
+    "confirm_delete_selected_one": "Do you want to delete the selected revision?",
+    "confirm_delete_selected_other": "Do you want to delete the {{count}} selected revisions?"
   },
   "sort_child_notes": {
     "sort_children_by": "Sort children by...",
