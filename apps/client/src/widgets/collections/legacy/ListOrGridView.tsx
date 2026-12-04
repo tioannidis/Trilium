@@ -2,18 +2,20 @@ import "./ListOrGridView.css";
 import { Card, CardFrame, CardSection } from "../../react/Card";
 
 import type { HighlightedTokenInfo } from "@triliumnext/commons";
-import { useCallback, useEffect, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 
 import FNote from "../../../entities/fnote";
 import { getNormalAttributes } from "../../../services/attribute_renderer";
 import froca from "../../../services/froca";
 import { t } from "../../../services/i18n";
 import link from "../../../services/link";
+import server from "../../../services/server";
 import { isShare } from "../../../services/utils";
 import { attributeKindIcon } from "../../attribute_widgets/attribute_types";
 import CollectionProperties from "../../note_bars/CollectionProperties";
 import { AttributeBadge } from "../../react/Badge";
 import { useNoteLabel, useNoteLabelBoolean, useNoteProperty } from "../../react/hooks/note";
+import FormTextBox from "../../react/FormTextBox";
 import Icon from "../../react/Icon";
 import NoteLink from "../../react/NoteLink";
 import { ViewModeProps } from "../interface";
@@ -164,6 +166,8 @@ function ListNoteCard({ note, parentNote, highlightedTokens, currentLevel, expan
 } & Pick<ListViewOptions, "searchResultsLayout" | "hideSubNotes" | "resolveChildren" | "showPreview" | "showNotePath" | "renderItemActions" | "renderItemMenu">) {
 
     const [ isExpanded, setExpanded ] = useState(currentLevel <= expandDepth);
+    const [ isRenaming, setRenaming ] = useState(false);
+    const canRename = isTitleEditable(note);
     const notePath = getNotePath(parentNote, note, searchResultsLayout);
     // The hover tooltip stands in for the inline preview, so exactly one of the two is offered.
     const showsPreview = showPreview?.(note) ?? true;
@@ -226,14 +230,17 @@ function ListNoteCard({ note, parentNote, highlightedTokens, currentLevel, expan
                     onClick={isExpandable ? () => setExpanded(!isExpanded) : undefined}
                 />
                 <Icon className="note-icon" icon={note.getIcon()} />
-                <NoteLink className="note-book-title"
-                          notePath={notePath}
-                          noPreview={showsPreview}
-                          showNotePath={showsNotePath}
-                          highlightedTokens={highlightedTokens} />
+                {isRenaming
+                    ? <NoteTitleEditor note={note} onDone={() => setRenaming(false)} />
+                    : <NoteLink className="note-book-title"
+                                  notePath={notePath}
+                                  noPreview={showsPreview}
+                                  showNotePath={showsNotePath}
+                                  highlightedTokens={highlightedTokens} />}
                 {renderItemActions
                     ? <div className="note-list-item-actions">{renderItemActions(note)}</div>
                     : <NoteAttributes note={note} />}
+                {canRename && !isRenaming && <NoteRenameButton onStart={() => setRenaming(true)} />}
                 {renderItemMenu ? renderItemMenu(note) : <NoteMenuButton notePath={notePath} />}
             </h5>
         </CardSection>
@@ -250,6 +257,8 @@ interface GridNoteCardProps {
 
 function GridNoteCard(props: GridNoteCardProps) {
     const notePath = getNotePath(props.parentNote, props.note);
+    const [ isRenaming, setRenaming ] = useState(false);
+    const canRename = isTitleEditable(props.note);
 
     return (
         <CardFrame className={clsx("note-book-card", "no-tooltip-preview", "block-link", props.note.getColorClass(), {
@@ -261,12 +270,15 @@ function GridNoteCard(props: GridNoteCardProps) {
         >
             <h5 className={clsx("note-book-header")}>
                 <Icon className="note-icon" icon={props.note.getIcon()} />
-                <NoteLink className="note-book-title"
-                          notePath={notePath}
-                          noPreview
-                          showNotePath={props.parentNote.type === "search"}
-                          highlightedTokens={props.highlightedTokens}
-                />
+                {isRenaming
+                    ? <NoteTitleEditor note={props.note} onDone={() => setRenaming(false)} />
+                    : <NoteLink className="note-book-title"
+                                  notePath={notePath}
+                                  noPreview
+                                  showNotePath={props.parentNote.type === "search"}
+                                  highlightedTokens={props.highlightedTokens}
+                    />}
+                {canRename && !isRenaming && <NoteRenameButton onStart={() => setRenaming(true)} />}
                 {!props.note.isOptions() && <NoteMenuButton notePath={notePath} />}
                 
             </h5>
@@ -357,6 +369,68 @@ function NoteChildren({ note, parentNote, highlightedTokens, currentLevel, expan
         renderItemActions={renderItemActions}
         renderItemMenu={renderItemMenu}
     />);
+}
+
+/** Whether the note's title can be renamed from the row: a shared document and the `_options` and
+ * `_help` subtrees are read-only. */
+function isTitleEditable(note: FNote) {
+    return !isShare && !note.isMetadataReadOnly;
+}
+
+/** Renames the note in place: Enter saves what the field holds, Escape and an emptied field leave
+ * the title as it was. */
+function NoteTitleEditor({ note, onDone }: { note: FNote, onDone: () => void }) {
+    const inputRef = useRef<HTMLInputElement>(null);
+    const isFinished = useRef(false);
+
+    useLayoutEffect(() => {
+        inputRef.current?.focus();
+        inputRef.current?.select();
+    }, []);
+
+    function finish(title: string | undefined) {
+        if (isFinished.current) {
+            return;
+        }
+        isFinished.current = true;
+
+        const trimmed = title?.trim() ?? "";
+        if (trimmed && trimmed !== note.title) {
+            void server.put(`notes/${note.noteId}/title`, { title: trimmed });
+        }
+
+        onDone();
+    }
+
+    return <FormTextBox className="note-title-editor"
+                        inputRef={inputRef}
+                        currentValue={note.title}
+                        onBlur={(title) => finish(title)}
+                        // A grid card opens its note on a press anywhere in it, a caret placed in
+                        // the field included.
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => {
+                            e.stopPropagation();
+
+                            if (e.key === "Enter") {
+                                e.preventDefault();
+                                finish(e.currentTarget.value);
+                            } else if (e.key === "Escape") {
+                                e.preventDefault();
+                                finish(undefined);
+                            }
+                        }} />;
+}
+
+function NoteRenameButton({ onStart }: { onStart: () => void }) {
+    return <ActionButton className="note-title-rename"
+                         icon="bx bx-rename"
+                         text={t("rename_note.rename_note")}
+                         onClick={(e) => {
+                             // A grid card opens its note on a press anywhere in it.
+                             e.stopPropagation();
+                             onStart();
+                         }} />;
 }
 
 function NoteMenuButton(props: {notePath: string}) {

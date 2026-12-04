@@ -12,6 +12,7 @@ Right click on an existing note in the <a class="reference-link" href="../Basic
 ## Interaction
 
 *   Each note can be expanded or collapsed by clicking on the <span class="tn-icon bx bx-chevron-right"></span> arrow to the left of the title.
+*   The title of any note in the list, at any level of the hierarchy, can be renamed in place by pressing the <span class="tn-icon bx bx-rename"></span> button next to it: <kbd>Enter</kbd> saves the new title, <kbd>Escape</kbd> leaves it as it was.
 *   In the <a class="reference-link" href="Collection%20Properties.md">Collection Properties</a> toolbar, the buttons at the right end expand (<span class="tn-icon bx bx-move-vertical"></span>) and collapse (<span class="tn-icon bx bx-layer-minus"></span>) all notes easily.
 
 ## Printing and exporting to PDF

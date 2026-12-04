@@ -16,6 +16,8 @@ Depending on the type of note:
 *   For <a class="reference-link" href="../Note%20Types/File.md">File</a> notes, a preview is made available for audio, video and PDF notes.
 *   If the note does not have a content, a list of its child notes will be displayed instead.
 
+A tile's title can be renamed in place with the <span class="tn-icon bx bx-rename"></span> button beside it: <kbd>Enter</kbd> saves the new title, <kbd>Escape</kbd> leaves it as it was.
+
 The grid view is also used by default in the <a class="reference-link" href="../Basic%20Concepts%20and%20Features/Notes/Note%20List.md">Note List</a> of every note, making it easy to navigate to children notes.
 
 ### Creating a new table

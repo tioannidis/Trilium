@@ -47,9 +47,15 @@
         font-weight: normal;
     }
 
-    .note-book-item-menu {
+    .note-book-item-menu,
+    .note-title-rename {
         margin-inline-start: 8px;
         flex-shrink: 0;
+    }
+
+    .note-title-editor {
+        flex: 1 1 auto;
+        min-width: 0;
     }
 }
 

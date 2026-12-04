@@ -1,3 +1,4 @@
+import { act } from "preact/test-utils";
 import { describe, expect, it, vi } from "vitest";
 
 const { getRenderedContent } = vi.hoisted(() => ({
@@ -15,6 +16,7 @@ vi.mock("./ListExpandControls", () => ({ default: () => null }));
 
 import type FNote from "../../../entities/fnote";
 import froca from "../../../services/froca";
+import server from "../../../services/server";
 import { buildNote } from "../../../test/easy-froca";
 import { renderInto } from "../../../test/render";
 import type { ViewModeProps } from "../interface";
@@ -32,6 +34,72 @@ describe("ListOrGridView", () => {
         }
     });
 });
+
+describe("renaming a note in place", () => {
+    it("renames the note whose pencil was pressed, in the list as in the grid", async () => {
+        const put = vi.spyOn(server, "put");
+
+        for (const View of [ ListView, GridView ]) {
+            put.mockClear();
+            const { collection, workbook } = buildCollection();
+            const container = renderInto(<View {...viewProps(collection)} />);
+
+            const input = await openTitleEditor(container);
+            expect(input.value).toBe("Workbook.xlsx");
+
+            await type(input, "Workbook (renamed)", "Enter");
+
+            expect(put).toHaveBeenCalledWith(`notes/${workbook.noteId}/title`,
+                { title: "Workbook (renamed)" });
+            expect(container.querySelector(".note-title-editor")).toBeNull();
+        }
+    });
+
+    it("writes nothing on Escape, nor for a title left blank", async () => {
+        const put = vi.spyOn(server, "put");
+
+        const endings = [[ "Workbook (discarded)", "Escape" ], [ "   ", "Enter" ]] as const;
+
+        for (const [ typed, key ] of endings) {
+            put.mockClear();
+            const { collection } = buildCollection();
+            const container = renderInto(<ListView {...viewProps(collection)} />);
+
+            const input = await openTitleEditor(container);
+            await type(input, typed, key);
+
+            expect(put).not.toHaveBeenCalled();
+            expect(container.querySelector(".note-title-editor")).toBeNull();
+        }
+    });
+});
+
+/** Presses the row's pencil and returns the title field it opens. */
+async function openTitleEditor(container: HTMLElement) {
+    const pencil = await vi.waitFor(() => {
+        const button = container.querySelector<HTMLElement>(".note-title-rename");
+        if (!button) throw new Error("the row offers no way to rename its note");
+        return button;
+    });
+
+    await act(async () => {
+        pencil.click();
+    });
+
+    return await vi.waitFor(() => {
+        const field = container.querySelector<HTMLInputElement>(".note-title-editor");
+        if (!field) throw new Error("pressing the pencil opens no title editor");
+        return field;
+    });
+}
+
+/** Types into the field and ends the edit with the given key, as the user would. */
+async function type(input: HTMLInputElement, title: string, key: string) {
+    await act(async () => {
+        input.value = title;
+        input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    });
+}
 
 describe("NoteAttributes", () => {
     it("shows each attribute as a badge, a relation by its target's title", async () => {
