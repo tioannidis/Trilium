@@ -3,7 +3,7 @@ import { PAGE_HEIGHT, PAGE_WIDTH } from "@triliumnext/commons/src/lib/handwritin
 import {
     AUTO_COLOR, type Bounds, getStrokePath, HIGHLIGHTER_ALPHA, type InkImage, type InkLayout, type Stroke
 } from "./ink_document";
-import type { Picture } from "./ink_images";
+import { darkenPicture, type Picture } from "./ink_images";
 import { drawTextBox, type MeasuredTextBox } from "./ink_text";
 
 /** The largest size of a thumbnail, in pixels: a page fits it exactly. */
@@ -11,12 +11,8 @@ const MAX_WIDTH = 600;
 const MAX_HEIGHT = Math.round(MAX_WIDTH * PAGE_HEIGHT / PAGE_WIDTH);
 /** The space around the strokes of a canvas without bounds, in world units. */
 const MARGIN = 16;
-/** The ink that follows the theme, drawn dark and turned light by {@link DARK_FILTER}. */
+/** The ink that follows the theme, when the host gives no color for it: drawn dark. */
 const THUMBNAIL_AUTO_COLOR = "#000";
-/** Matches `DRAWING_DARK_FILTER` of the canvas notes, so both pictures darken alike. */
-const DARK_FILTER = "invert(93%) hue-rotate(180deg)";
-/** The class of a layer that {@link DARK_FILTER} turns dark, unique to keep the style scoped. */
-const THEMED_CLASS = "handwriting-themed";
 /**
  * The format of a thumbnail that shows pictures, which a PNG would make several times heavier.
  * WebP keeps the transparency around them, and a browser that cannot write it writes a PNG.
@@ -39,8 +35,12 @@ export interface ThumbnailContent {
     whenImagesLoaded(): Promise<void>;
     /** Returns the picture under the images, such as the first page of a PDF, and where it lies. */
     getBackground?(): { picture: Picture, rect: { x: number, y: number, width: number, height: number } } | undefined;
-    /** Whether the note is drawn in light colors in a dark theme too, which leaves every layer as it is. */
-    isLightPaper?(): boolean;
+    /** The sheet's background color as the note shows it now, which the picture keeps. */
+    getPaperColor?(): string;
+    /** The color that ink of `color` is drawn in, as the note shows it now. */
+    getInkColor?(color: string): string;
+    /** Whether the paper is dark, in which the page of a PDF under the ink is darkened too. */
+    isDarkPaper?(): boolean;
     /**
      * Returns the text of the text boxes, as it is laid out now. With `within`, only the boxes
      * that can reach into it are asked for.
@@ -49,14 +49,13 @@ export interface ThumbnailContent {
 }
 
 /**
- * A canvas of the thumbnail. The pictures of the images lie on a layer of their own, which keeps
- * its colors in a dark theme, between the PDF page under them and the ink over them.
+ * A canvas of the thumbnail. The pictures of the images lie on a layer of their own, between the
+ * paper and the PDF page under them and the ink over them. Every layer is drawn in the colors the
+ * note shows now, so the picture keeps them wherever it is shown, as in an exported PDF.
  */
 interface ThumbnailLayer {
     canvas: HTMLCanvasElement;
     ctx: CanvasRenderingContext2D;
-    /** Whether a dark theme shows the layer with {@link DARK_FILTER}. */
-    themed: boolean;
     /** Whether the layer holds a picture, and not only ink. */
     hasPictures: boolean;
 }
@@ -68,10 +67,11 @@ export interface ThumbnailExport {
 }
 
 /**
- * The picture of a handwriting note that previews and image embeds show: the first page, or all
- * the strokes, the images and the text boxes of a canvas without bounds. A finished stroke is
- * drawn onto it at once, and a removed stroke, a stroke outside the area it shows or under a text
- * box, or a change to an image or a text box makes it draw everything again at the next export.
+ * The picture of a handwriting note that previews, image embeds and the export as PDF show: the
+ * first page, or all the strokes, the images and the text boxes of a canvas without bounds, over
+ * the sheet's background color. A finished stroke is drawn onto it at once, and a removed stroke,
+ * a stroke outside the area it shows or under a text box, or a change to an image or a text box
+ * makes it draw everything again at the next export.
  */
 export default class InkThumbnail {
 
@@ -129,7 +129,7 @@ export default class InkThumbnail {
         } else if (this.texts.some((text) => intersects(text.bounds, stroke.bounds))) {
             this.isStale = true;
         } else {
-            fillStroke(inkLayer.ctx, stroke);
+            fillStroke(inkLayer.ctx, stroke, this.inkColor(stroke.color));
         }
     }
 
@@ -163,10 +163,9 @@ export default class InkThumbnail {
         const urls = await Promise.all(layers.map(({ canvas, hasPictures }) =>
             toDataUrl(canvas, hasPictures ? PICTURE_TYPE : "image/png")));
         if (loads !== this.loads) return undefined;
-        const images = layers.map(({ themed }, index) =>
-            `<image ${themed ? `class="${THEMED_CLASS}" ` : ""}href="${urls[index]}" width="${width}" height="${height}"/>`);
+        const images = layers.map((_, index) =>
+            `<image href="${urls[index]}" width="${width}" height="${height}"/>`);
         const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`
-            + `<style>@media (prefers-color-scheme: dark) { .${THEMED_CLASS} { filter: ${DARK_FILTER}; } }</style>`
             + `${images.join("")}</svg>`;
         return { svg, version };
     }
@@ -191,39 +190,51 @@ export default class InkThumbnail {
         this.layers = [];
         if (!area) return;
 
-        const themed = !this.content.isLightPaper?.();
+        const dark = this.content.isDarkPaper?.() ?? false;
         const background = this.content.getBackground?.();
         const pictures = images.flatMap((image) => {
             const picture = intersects(area, image.bounds) && this.content.getPicture(image);
             return picture ? [ { image, picture } ] : [];
         });
-        const under = background ? this.addLayer(area, themed) : undefined;
-        if (under && background) {
+        const under = this.addLayer(area);
+        if (!under) return;
+        const paperColor = this.content.getPaperColor?.();
+        if (paperColor) {
+            under.ctx.fillStyle = paperColor;
+            under.ctx.fillRect(area.minX, area.minY, area.maxX - area.minX, area.maxY - area.minY);
+        }
+        if (background) {
             const { x, y, width, height } = background.rect;
-            under.ctx.drawImage(background.picture, x, y, width, height);
+            const picture = dark ? darkenPicture(background.picture) : background.picture;
+            under.ctx.drawImage(picture, x, y, width, height);
             under.hasPictures = true;
         }
         if (pictures.length) {
-            const layer = this.addLayer(area, false);
+            const layer = this.addLayer(area);
             if (!layer) return;
             for (const { image, picture } of pictures) {
                 layer.ctx.drawImage(picture, image.x, image.y, image.width, image.height);
             }
             layer.hasPictures = true;
         }
-        const ink = under && !pictures.length ? under : this.addLayer(area, themed);
+        const ink = pictures.length ? this.addLayer(area) : under;
         if (!ink) return;
         for (const stroke of this.content.query(area)) {
-            fillStroke(ink.ctx, stroke);
+            fillStroke(ink.ctx, stroke, this.inkColor(stroke.color));
         }
         this.texts = texts.filter((text) => intersects(area, text.bounds));
         for (const text of this.texts) {
-            drawTextBox(ink.ctx, text, THUMBNAIL_AUTO_COLOR);
+            drawTextBox(ink.ctx, text, this.inkColor(AUTO_COLOR));
         }
     }
 
+    /** The color that ink of `color` is drawn in, as the note shows it now. */
+    private inkColor(color: string) {
+        return this.content.getInkColor?.(color) ?? (color === AUTO_COLOR ? THUMBNAIL_AUTO_COLOR : color);
+    }
+
     /** Adds a layer over the others, cleared and scaled to show `area`. */
-    private addLayer(area: Bounds, themed: boolean): ThumbnailLayer | undefined {
+    private addLayer(area: Bounds): ThumbnailLayer | undefined {
         const areaWidth = area.maxX - area.minX;
         const areaHeight = area.maxY - area.minY;
         const scale = Math.min(1, MAX_WIDTH / areaWidth, MAX_HEIGHT / areaHeight);
@@ -234,15 +245,15 @@ export default class InkThumbnail {
         const ctx = canvas.getContext("2d");
         if (!ctx) return undefined;
         ctx.setTransform(scale, 0, 0, scale, -area.minX * scale, -area.minY * scale);
-        const layer = { canvas, ctx, themed, hasPictures: false };
+        const layer = { canvas, ctx, hasPictures: false };
         this.layers.push(layer);
         return layer;
     }
 }
 
-function fillStroke(ctx: CanvasRenderingContext2D, stroke: Stroke) {
+function fillStroke(ctx: CanvasRenderingContext2D, stroke: Stroke, color: string) {
     ctx.globalAlpha = stroke.tool === "highlighter" ? HIGHLIGHTER_ALPHA : 1;
-    ctx.fillStyle = stroke.color === AUTO_COLOR ? THUMBNAIL_AUTO_COLOR : stroke.color;
+    ctx.fillStyle = color;
     ctx.fill(getStrokePath(stroke));
     ctx.globalAlpha = 1;
 }

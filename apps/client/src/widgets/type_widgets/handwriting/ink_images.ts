@@ -125,10 +125,10 @@ export default class ImageLayer {
 
 /**
  * Returns a copy of `picture`, a page of a PDF, as a dark theme shows it: with the same
- * `invert(93%) hue-rotate(180deg)` that turns the ink of the thumbnail light (`DARK_FILTER` in
- * ink_thumbnail.ts), so that a white sheet with dark print becomes a dark one with light print,
- * under ink that is light too. The filter is computed here because Safari's canvas has no `filter`. Returns
- * `picture` itself when its pixels cannot be read.
+ * `invert(93%) hue-rotate(180deg)` that the dark themes apply to the ink (`DRAWING_DARK_FILTER` of
+ * the canvas notes), so that a white sheet with dark print becomes a dark one with light print,
+ * under ink that is light too. The filter is computed here because Safari's canvas has no `filter`.
+ * Returns `picture` itself when its pixels cannot be read.
  */
 export function darkenPicture(picture: Picture): Picture {
     const naturalWidth = "naturalWidth" in picture ? picture.naturalWidth : picture.width;

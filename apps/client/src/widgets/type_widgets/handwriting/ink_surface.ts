@@ -331,7 +331,9 @@ export default class InkSurface {
                 await Promise.all([ this.images.whenLoaded(), this.pdf.prepareFirstPage() ]);
             },
             getBackground: () => this.pdf.getFirstPage(),
-            isLightPaper: () => this.lightPaper,
+            getPaperColor: () => this.backgroundColor,
+            getInkColor: (color) => this.getInkColor(color),
+            isDarkPaper: () => this.isDark,
             // The height of a box is not known before it is measured, so one above `within` counts.
             getTexts: (within) => this.options.measureTexts?.(within
                 ? this.texts.filter(({ x, y, width }) => y <= within.maxY && x <= within.maxX && x + width >= within.minX)
@@ -1595,9 +1597,15 @@ export default class InkSurface {
 
     private redrawAll() {
         const style = getComputedStyle(this.container);
-        this.autoColor = style.color;
-        this.backgroundColor = style.backgroundColor;
-        const isDark = isDarkColor(style.backgroundColor);
+        const autoColor = style.color;
+        const backgroundColor = style.backgroundColor;
+        const isDark = isDarkColor(backgroundColor);
+        if (autoColor !== this.autoColor || backgroundColor !== this.backgroundColor || isDark !== this.isDark) {
+            // The picture of the note keeps the colors of the theme, so a theme change redraws it.
+            this.thumbnail.invalidate();
+        }
+        this.autoColor = autoColor;
+        this.backgroundColor = backgroundColor;
         if (isDark !== this.isDark) this.inkColors.clear();
         this.isDark = isDark;
         this.deskColor = style.getPropertyValue("--note-list-view-content-background").trim() || undefined;
