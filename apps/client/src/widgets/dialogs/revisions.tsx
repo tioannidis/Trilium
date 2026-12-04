@@ -8,7 +8,7 @@ import { safeHostname, safeLinkPreviewHref } from "@triliumnext/commons/src/lib/
 import clsx from "clsx";
 import { diffWords } from "diff";
 import { type CSSProperties, Fragment } from "preact";
-import { Dispatch, StateUpdater, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { Dispatch, StateUpdater, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 
 import appContext from "../../components/app_context";
 import FNote from "../../entities/fnote";
@@ -30,12 +30,14 @@ import ActionButton from "../react/ActionButton";
 import Alert from "../react/Alert";
 import Button from "../react/Button";
 import Dropdown from "../react/Dropdown";
+import FormCheckbox from "../react/FormCheckbox";
 import FormList, { FormDropdownDivider, FormListItem } from "../react/FormList";
 import FormToggle from "../react/FormToggle";
 import { useTriliumEvent } from "../react/hooks/events";
 import { DetailPane, MasterPane, useMobileMasterDetail } from "../react/master_detail";
 import MasterDetailHeader from "../react/MasterDetailHeader";
 import Modal from "../react/Modal";
+import { SelectionContext, SelectionStore, useIsSelected, useSelection, useSelectionCount } from "../react/selection";
 import NoItems from "../react/NoItems";
 import { RawHtmlBlock, SanitizedHtml } from "../react/RawHtml";
 import PdfViewer, { getPdfUrl } from "../type_widgets/file/PdfViewer";
@@ -51,7 +53,9 @@ export default function RevisionsDialog() {
     const [ shown, setShown ] = useState(false);
     const [ showDiff, setShowDiff ] = useState(true);
     const [ refreshCounter, setRefreshCounter ] = useState(0);
-    const [ selectedRevisionIds, setSelectedRevisionIds ] = useState<Set<string>>(new Set());
+    // The multi-select reuses the shared selection store (as the board and the attribute list do);
+    // it lives as long as the dialog and is cleared when another note is shown or the dialog closes.
+    const selection = useMemo(() => new SelectionStore(), []);
     const modalRef = useRef<HTMLDivElement>(null);
     const { isMasterDetail, mobileView, switchMobileView, resetMobileView } = useMobileMasterDetail(modalRef);
     const isMobile = utils.isMobile();
@@ -80,45 +84,29 @@ export default function RevisionsDialog() {
     const hasRevisions = !!revisions?.length;
 
     // Protected revisions need an unlocked protected session, so only the rest can be selected.
-    const selectableRevisions = (revisions ?? []).filter((r) => r.revisionId && canInteractWithRevision(r));
-    const allSelected = selectableRevisions.length > 0
-        && selectableRevisions.every((r) => selectedRevisionIds.has(r.revisionId!));
+    const selectableRevisionIds = (revisions ?? [])
+        .filter((r) => r.revisionId && canInteractWithRevision(r))
+        .map((r) => r.revisionId!);
 
     // A revision that disappeared (deleted, synced away) must not stay selected.
     useEffect(() => {
-        setSelectedRevisionIds((prev) => {
-            const next = new Set([...prev].filter((id) => revisions?.some((r) => r.revisionId === id)));
-            return next.size === prev.size ? prev : next;
-        });
-    }, [ revisions ]);
+        selection.retain(new Set((revisions ?? []).map((r) => r.revisionId ?? "")));
+    }, [ revisions, selection ]);
 
-    const toggleRevisionSelection = (revisionId: string) => {
-        setSelectedRevisionIds((prev) => {
-            const next = new Set(prev);
-            if (next.has(revisionId)) {
-                next.delete(revisionId);
-            } else {
-                next.add(revisionId);
-            }
-            return next;
-        });
-    };
-
-    const toggleAllRevisions = () => {
-        setSelectedRevisionIds(allSelected
-            ? new Set()
-            : new Set(selectableRevisions.map((r) => r.revisionId!)));
-    };
+    // The selection belongs to the note being shown; leaving it clears the selection.
+    useEffect(() => {
+        selection.clear();
+    }, [ note, selection ]);
 
     const deleteSelectedRevisions = async () => {
-        const ids = [...selectedRevisionIds];
+        const ids = [...selection.keys];
         if (!ids.length) return;
         if (!(await dialog.confirm(t("revisions.confirm_delete_selected", { count: ids.length })))) return;
         for (const revisionId of ids) {
             await server.remove(`revisions/${revisionId}`);
         }
         toast.showMessage(t("revisions.revisions_deleted"));
-        setSelectedRevisionIds(new Set());
+        selection.clear();
         setRefreshCounter((c) => c + 1);
         setCurrentRevision(undefined);
         switchMobileView("list");
@@ -134,7 +122,7 @@ export default function RevisionsDialog() {
         setNote(undefined);
         setCurrentRevision(undefined);
         setRevisions(undefined);
-        setSelectedRevisionIds(new Set());
+        selection.clear();
     };
 
     if (revisionsLoaded && !hasRevisions) {
@@ -175,17 +163,16 @@ export default function RevisionsDialog() {
     };
 
     const revisionsList = (
-        <RevisionsList
-            revisions={revisions ?? []}
-            onSelect={selectRevision}
-            currentRevision={currentRevision}
-            detailed={utils.isMobile()}
-            selectedRevisionIds={selectedRevisionIds}
-            onToggleRevision={toggleRevisionSelection}
-            allSelected={allSelected}
-            onToggleAll={toggleAllRevisions}
-            onDeleteSelected={deleteSelectedRevisions}
-        />
+        <SelectionContext.Provider value={selection}>
+            <RevisionsList
+                revisions={revisions ?? []}
+                onSelect={selectRevision}
+                currentRevision={currentRevision}
+                detailed={utils.isMobile()}
+                selectableRevisionIds={selectableRevisionIds}
+                onDeleteSelected={deleteSelectedRevisions}
+            />
+        </SelectionContext.Provider>
     );
 
     const handleRevisionDeleted = () => {
@@ -428,42 +415,100 @@ function buildRevisionTooltip(item: RevisionItem): string {
     ].filter(Boolean).join("\n");
 }
 
-function RevisionsList({ revisions, onSelect, currentRevision, detailed, selectedRevisionIds, onToggleRevision, allSelected, onToggleAll, onDeleteSelected }: {
+/** The bar above the revision rows: select-all with the selection count, and delete-selected. */
+function RevisionListHeader({ selectableRevisionIds, onDeleteSelected }: {
+    selectableRevisionIds: string[],
+    onDeleteSelected: () => void
+}) {
+    const selection = useSelection();
+    const count = useSelectionCount();
+    const allSelected = selectableRevisionIds.length > 0 && count >= selectableRevisionIds.length;
+
+    return (
+        <div className="revision-list-header">
+            <FormCheckbox
+                name="revision-select-all"
+                label={count > 0
+                    ? t("revisions.selected_count", { count })
+                    : t("revisions.select_all")}
+                currentValue={allSelected}
+                indeterminate={count > 0 && !allSelected}
+                // Decided by the selection, not by `checked`: a click on a partly checked box checks it.
+                onChange={() => allSelected ? selection.clear() : selection.selectAll(selectableRevisionIds)}
+            />
+            <ActionButton
+                icon="bx bx-trash"
+                text={t("revisions.delete_selected")}
+                onClick={onDeleteSelected}
+                disabled={count === 0}
+                frame
+            />
+        </div>
+    );
+}
+
+function RevisionRow({ item, group, meta, currentRevision }: {
+    item: RevisionItem,
+    group: DateGroup | "",
+    meta?: string,
+    currentRevision?: RevisionItem
+}) {
+    const selection = useSelection();
+    const selected = useIsSelected(item.revisionId ?? "");
+    const selectable = !!item.revisionId && canInteractWithRevision(item);
+
+    return (
+        <FormListItem
+            value={item.revisionId}
+            icon={REVISION_SOURCE_ICONS[item.source ?? ""] ?? DEFAULT_REVISION_ICON}
+            title={meta ? undefined : buildRevisionTooltip(item)}
+            active={currentRevision && item.revisionId === currentRevision.revisionId}
+        >
+            <div className="revision-item-row">
+                {/* Only the checkbox toggles the selection; a click on the rest of the row still
+                    opens the revision. */}
+                <span className="revision-item-select" onClick={(e) => e.stopPropagation()}>
+                    <FormCheckbox
+                        label={t("revisions.select_revision")}
+                        currentValue={selected}
+                        disabled={!selectable}
+                        tabIndex={-1}
+                        onChange={() => item.revisionId && selection.toggle(item.revisionId)}
+                    />
+                </span>
+                <div>
+                    <div className="revision-item-date">
+                        {item.dateCreated && formatRevisionDate(item.dateCreated, group as DateGroup)}
+                    </div>
+                    {item.description && (
+                        <div className="revision-item-description">
+                            {item.description}
+                        </div>
+                    )}
+                    {meta && (
+                        <div className="revision-item-meta">
+                            {meta}
+                        </div>
+                    )}
+                </div>
+            </div>
+        </FormListItem>
+    );
+}
+
+function RevisionsList({ revisions, onSelect, currentRevision, detailed, selectableRevisionIds, onDeleteSelected }: {
     revisions: RevisionItem[],
     onSelect: (val: string) => void,
     currentRevision?: RevisionItem,
     detailed?: boolean,
-    selectedRevisionIds: Set<string>,
-    onToggleRevision: (revisionId: string) => void,
-    allSelected: boolean,
-    onToggleAll: () => void,
+    selectableRevisionIds: string[],
     onDeleteSelected: () => void
 }) {
     let lastGroup: DateGroup | "" = "";
 
     return (
         <FormList onSelect={onSelect} fullHeight wrapperClassName={clsx("revision-list", detailed && "detailed")}>
-            <div className="revision-list-header">
-                <label className="revision-select-all">
-                    <input
-                        type="checkbox"
-                        checked={allSelected}
-                        onChange={onToggleAll}
-                        aria-label={t("revisions.select_all")}
-                    />
-                    {t("revisions.select_all")}
-                </label>
-                <span className="revision-selected-count">
-                    {selectedRevisionIds.size > 0 && t("revisions.selected_count", { count: selectedRevisionIds.size })}
-                </span>
-                <ActionButton
-                    icon="bx bx-trash"
-                    text={t("revisions.delete_selected")}
-                    onClick={onDeleteSelected}
-                    disabled={selectedRevisionIds.size === 0}
-                    frame
-                />
-            </div>
+            <RevisionListHeader selectableRevisionIds={selectableRevisionIds} onDeleteSelected={onDeleteSelected} />
             {revisions.map((item) => {
                 const group = item.dateCreated ? getDateGroup(item.dateCreated) : "" as DateGroup;
                 const showHeader = group !== lastGroup;
@@ -481,42 +526,12 @@ function RevisionsList({ revisions, onSelect, currentRevision, detailed, selecte
                         {showHeader && (
                             <div className="revision-group-header">{item.dateCreated ? getDateGroupLabel(group, item.dateCreated) : ""}</div>
                         )}
-                        <FormListItem
-                            key={item.revisionId}
-                            value={item.revisionId}
-                            icon={REVISION_SOURCE_ICONS[item.source ?? ""] ?? DEFAULT_REVISION_ICON}
-                            title={detailed ? undefined : buildRevisionTooltip(item)}
-                            active={currentRevision && item.revisionId === currentRevision.revisionId}
-                        >
-                            <div className="revision-item-row">
-                                <input
-                                    type="checkbox"
-                                    className="revision-item-checkbox"
-                                    checked={!!item.revisionId && selectedRevisionIds.has(item.revisionId)}
-                                    disabled={!item.revisionId || !canInteractWithRevision(item)}
-                                    aria-label={t("revisions.select_revision")}
-                                    // Only the checkbox toggles the selection; a click on the rest of
-                                    // the row still opens the revision.
-                                    onClick={(e) => e.stopPropagation()}
-                                    onChange={() => item.revisionId && onToggleRevision(item.revisionId)}
-                                />
-                                <div>
-                                    <div className="revision-item-date">
-                                        {item.dateCreated && formatRevisionDate(item.dateCreated, group)}
-                                    </div>
-                                    {item.description && (
-                                        <div className="revision-item-description">
-                                            {item.description}
-                                        </div>
-                                    )}
-                                    {meta && (
-                                        <div className="revision-item-meta">
-                                            {meta}
-                                        </div>
-                                    )}
-                                </div>
-                            </div>
-                        </FormListItem>
+                        <RevisionRow
+                            item={item}
+                            group={group}
+                            meta={meta || undefined}
+                            currentRevision={currentRevision}
+                        />
                     </Fragment>
                 );
             })}
