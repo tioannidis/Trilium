@@ -272,14 +272,21 @@ describe("RevisionsDialog multi-select", () => {
 
     const REVISION_IDS = [ "rev1", "rev2", "rev3" ];
 
-    /** Opens the revisions dialog of a text note with three revisions, once it is shown. */
-    async function openDialogWithRevisions() {
+    /** Opens the revisions dialog of a text note with three revisions, plus a protected one if asked, once it is shown. */
+    async function openDialogWithRevisions(withProtected = false) {
         const note = buildNote({ title: "Revised note", content: "<p>now</p>" });
         const revisions: RevisionItem[] = REVISION_IDS.map((revisionId, i) => ({
             noteId: note.noteId, revisionId, type: "text", mime: "text/html",
             title: "Revised note", source: "manual",
             dateCreated: `2026-01-0${i + 1} 10:00:00.000+0100`
         }));
+        if (withProtected) {
+            revisions.push({
+                noteId: note.noteId, revisionId: "revProtected", type: "text", mime: "text/html",
+                title: "Revised note", source: "manual", isProtected: true,
+                dateCreated: "2026-01-04 10:00:00.000+0100"
+            });
+        }
         vi.spyOn(server, "get").mockImplementation(async (url: string) =>
             (url === `notes/${note.noteId}/revisions`
                 ? revisions
@@ -295,13 +302,14 @@ describe("RevisionsDialog multi-select", () => {
             await component.handleEvent("showRevisions", { noteId: note.noteId });
         });
         await vi.waitFor(() => {
-            expect(container.querySelectorAll(".revision-list .dropdown-item")).toHaveLength(3);
+            expect(container.querySelectorAll(".revision-list .dropdown-item"))
+                .toHaveLength(withProtected ? 4 : 3);
         });
         return { container, component };
     }
 
     function rowCheckboxes(container: HTMLElement) {
-        return [ ...container.querySelectorAll<HTMLInputElement>(".revision-item-checkbox") ];
+        return [ ...container.querySelectorAll<HTMLInputElement>(".revision-item-select input[type=checkbox]") ];
     }
 
     function selectAllCheckbox(container: HTMLElement) {
@@ -314,7 +322,7 @@ describe("RevisionsDialog multi-select", () => {
 
         await act(async () => selectAllCheckbox(container).click());
         expect(rowCheckboxes(container).every((box) => box.checked)).toBe(true);
-        expect(container.querySelector(".revision-selected-count")?.textContent)
+        expect(container.querySelector(".revision-list-header")?.textContent)
             .toContain("revisions.selected_count");
 
         await act(async () => selectAllCheckbox(container).click());
@@ -365,5 +373,37 @@ describe("RevisionsDialog multi-select", () => {
 
         expect(server.remove).not.toHaveBeenCalled();
         expect(rowCheckboxes(container).every((box) => box.checked)).toBe(true);
+    });
+
+    it("marks the select-all box indeterminate while only some revisions are selected", async () => {
+        const { container } = await openDialogWithRevisions();
+
+        await act(async () => rowCheckboxes(container)[0].click());
+        expect(selectAllCheckbox(container).checked).toBe(false);
+        expect(selectAllCheckbox(container).indeterminate).toBe(true);
+
+        await act(async () => selectAllCheckbox(container).click());
+        expect(selectAllCheckbox(container).checked).toBe(true);
+        expect(selectAllCheckbox(container).indeterminate).toBe(false);
+    });
+
+    it("leaves a protected revision out of the selection while its session is locked", async () => {
+        const { container } = await openDialogWithRevisions(true);
+        const protectedBox = rowCheckboxes(container)[3];
+        expect(protectedBox.disabled).toBe(true);
+
+        // Select-all covers only the unlocked revisions.
+        await act(async () => selectAllCheckbox(container).click());
+        expect(rowCheckboxes(container).slice(0, 3).every((box) => box.checked)).toBe(true);
+        expect(protectedBox.checked).toBe(false);
+
+        // Deleting the selection removes exactly those three.
+        vi.spyOn(dialog, "confirm").mockResolvedValue(true);
+        await act(async () =>
+            container.querySelector<HTMLButtonElement>(".revision-list-header button")!.click());
+        await vi.waitFor(() => {
+            expect(vi.mocked(server.remove).mock.calls.map(([ url ]) => url))
+                .toEqual([ "revisions/rev1", "revisions/rev2", "revisions/rev3" ]);
+        });
     });
 });
