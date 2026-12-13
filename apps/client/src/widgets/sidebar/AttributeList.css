@@ -200,6 +200,17 @@
     font-weight: 500;
 }
 
+/* A label's name is the way into the search for the notes carrying it, so it is dressed as a link
+   while the rest of the row opens the attribute's detail. */
+.attribute-list-panel .attribute-name.clickable {
+    cursor: pointer;
+    color: var(--link-color);
+}
+
+.attribute-list-panel .attribute-name.clickable:hover {
+    text-decoration: underline;
+}
+
 .attribute-list-panel .attribute-value {
     flex: 1;
     min-width: 0;

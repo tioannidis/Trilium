@@ -967,6 +967,7 @@
     "type_label_definition": "Label definition",
     "type_relation_definition": "Relation definition",
     "system_hint": "System: this name has a built-in meaning",
+    "search_label": "Search for notes with this label",
     "add_attribute": "Add attribute",
     "add_definition": "Add definition",
     "creation_kind_label": "Label: press here, or type ~, to make it a relation",

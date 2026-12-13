@@ -6,6 +6,7 @@ import clsx from "clsx";
 import { ComponentChildren, createPortal, HTMLAttributes } from "preact";
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
 
+import appContext from "../../components/app_context";
 import FAttribute from "../../entities/fattribute";
 import FNote from "../../entities/fnote";
 import contextMenu, { MenuItem } from "../../menus/context_menu";
@@ -23,7 +24,7 @@ import server from "../../services/server";
 import toast from "../../services/toast";
 import { getErrorMessage, isMobile } from "../../services/utils";
 import {
-    AttributeDetail, AttributeDetailOpts, AttributeForm, AttrType, DEFINITION_TYPES, getAttrType
+    AttributeDetail, AttributeDetailOpts, AttributeForm, AttrType, DEFINITION_TYPES, formatAttributeForSearch, getAttrType
 } from "../attribute_widgets/attribute_detail";
 import { attributeKindIcon, RELATION_DEFINITION_TYPE } from "../attribute_widgets/attribute_types";
 import { ColorChip, renderLabelValue } from "../attribute_widgets/label_value_display";
@@ -1199,9 +1200,27 @@ function AttributeRow({ attribute, note, active, valueEditor, isSystem, selected
         onOpen(rowRef.current, e);
     }
 
+    /**
+     * The label's name searches for the notes carrying it, where the row's own press opens the
+     * attribute's detail: the name is the way into the search, the rest of the row into the form.
+     */
+    function searchForLabel(e: MouseEvent) {
+        e.stopPropagation();
+        e.preventDefault();
+        void appContext.triggerCommand("searchNotes", { searchString: formatAttributeForSearch(attribute) });
+    }
+
     const contents = (
         <>
-            <span class="attribute-name">{getDisplayName(attribute, attrType)}</span>
+            {attrType === "label" ? (
+                <span
+                    class="attribute-name clickable"
+                    title={t("attribute_list_panel.search_label")}
+                    onClick={searchForLabel}
+                >{getDisplayName(attribute, attrType)}</span>
+            ) : (
+                <span class="attribute-name">{getDisplayName(attribute, attrType)}</span>
+            )}
 
             {/* Beside the name it qualifies — being inheritable is the attribute's standing, not part
                 of its value — which also leaves the values' trailing edge to the values alone. */}

@@ -327,6 +327,24 @@ describe("AttributeList", () => {
         expect(put.mock.calls[0][0]).toBe("notes/subject/attributes");
     });
 
+    it("searches for the notes carrying a label from the label's name, without opening its detail", () => {
+        const triggerCommand = vi.fn();
+        appContext.triggerCommand = triggerCommand as unknown as typeof appContext.triggerCommand;
+        renderPanel(noteWithAttributes());
+
+        // A label's name is the clickable one; a relation's is not.
+        const labelName = card("attributes").querySelector<HTMLElement>(".attribute-row .attribute-name");
+        expect(labelName?.className).toContain("clickable");
+        const relationName = [ ...card("attributes").querySelectorAll<HTMLElement>(".attribute-row .attribute-name") ]
+            .find((name) => name.textContent === "template");
+        expect(relationName?.className).not.toContain("clickable");
+
+        act(() => labelName?.click());
+        expect(triggerCommand).toHaveBeenCalledWith("searchNotes", { searchString: "#author" });
+        // The row's own press would have opened the detail popup; the name's does not.
+        expect(document.querySelector(".attr-detail")).toBeNull();
+    });
+
     it("edits a system attribute that is a closed set as a dropdown of the values it allows", () => {
         renderPanel(buildNote({ id: "subject", title: "Subject", "#sortDirection": "desc" }));
 
